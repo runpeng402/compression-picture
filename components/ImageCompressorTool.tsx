@@ -36,6 +36,15 @@ const MIN_FILES_BATCH = 2 // 批量模式至少需要2张图片
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"]
 const MIN_FALLBACK_DIMENSION = 64 // below this the image is no longer usable
 
+// Display-only formatter for preset hints. Compression still uses 1 MB = 1024 KB.
+function formatTargetSizeHint(sizeKB: number): string {
+  if (sizeKB >= 1024 && sizeKB % 1024 === 0) {
+    const mb = sizeKB / 1024
+    return `${mb} MB (${sizeKB.toLocaleString("en-US")} KB)`
+  }
+  return `${sizeKB} KB`
+}
+
 // 处理模式类型
 type ProcessingMode = "single" | "batch"
 
@@ -59,12 +68,17 @@ interface ImageCompressorProps {
   initialTargetSize?: string
   titleOverride?: string
   descriptionOverride?: string
+  subtitleOverride?: string
+  /** Page-level content rendered below the tool inside the same <main> landmark. */
+  children?: React.ReactNode
 }
 
 export default function ImageCompressorTool({
   initialTargetSize = "",
   titleOverride,
   descriptionOverride,
+  subtitleOverride,
+  children,
 }: ImageCompressorProps) {
   // 处理模式：默认单张模式
   const [mode, setMode] = useState<ProcessingMode>("single")
@@ -853,6 +867,10 @@ export default function ImageCompressorTool({
     { value: 2048, label: "2 MB" }
   ]
 
+  // 当前目标值（仅用于展示预设提示与高亮，不改变任何状态或换算逻辑）
+  const currentTargetKB = parseInt(targetSize) || 0
+  const isCurrentQuickSize = quickSizes.some(size => size.value === currentTargetKB)
+
   const features = mode === "single" ? [
     { icon: TargetIcon, title: "Exact Size Control", desc: "Set a precise KB/MB target" },
     { icon: ZapIcon, title: "Lightning Fast", desc: "Compress in just a few seconds" },
@@ -895,7 +913,7 @@ export default function ImageCompressorTool({
             {titleOverride || (mode === "single" ? "Compress Images to Exact Size (KB or MB)" : "Batch Compress Images to Exact Size (KB or MB)")}
           </h1>
           <p className="text-slate-500 text-sm sm:text-base max-w-md mx-auto mb-6">
-            {getIntroText()}
+            {subtitleOverride || getIntroText()}
           </p>
 
           {/* 模式切换器 */}
@@ -1092,12 +1110,24 @@ export default function ImageCompressorTool({
                       step="1"
                     />
                     <span id="target-size-description" className="sr-only">
-                      {mode === "single" ? "Enter the target file size in kilobytes (KB)" : "Enter the target file size in kilobytes (KB) for all files"}
+                      {mode === "single"
+                        ? "Enter the target file size in kilobytes (KB). Maximum limit — output stays at or under this size (smaller originals are kept unchanged)."
+                        : "Enter the target file size in kilobytes (KB) for all files. Maximum limit — output stays at or under this size (smaller originals are kept unchanged)."}
                     </span>
                     <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-400 font-semibold">
                       KB
                     </span>
                   </div>
+
+                  {currentTargetKB > 0 && (
+                    <p className="mb-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">
+                      <TargetIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Target limit: {formatTargetSizeHint(currentTargetKB)}</span>
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-500 mb-3">
+                    Maximum limit — output stays at or under this size (smaller originals are kept unchanged).
+                  </p>
 
                   <div>
                     <label className="block text-xs font-medium text-slate-500 uppercase tracking-wide mb-2">
@@ -1105,7 +1135,7 @@ export default function ImageCompressorTool({
                     </label>
                     <div className="grid grid-cols-4 gap-2">
                       {quickSizes.map((size) => {
-                        const isSelected = targetSize === String(size.value)
+                        const isSelected = currentTargetKB === size.value
                         return (
                           <button 
                             key={size.value} 
@@ -1127,6 +1157,15 @@ export default function ImageCompressorTool({
                         )
                       })}
                     </div>
+                    {currentTargetKB > 0 && !isCurrentQuickSize && (
+                      <div
+                        className="mt-2 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium shadow-md"
+                        aria-current="true"
+                      >
+                        <CheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Current: {formatTargetSizeHint(currentTargetKB)}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1332,6 +1371,8 @@ export default function ImageCompressorTool({
             </div>
           </div>
         </div>
+
+        {children}
       </main>
     </div>
   )
