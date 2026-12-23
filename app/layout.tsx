@@ -35,12 +35,6 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
-        {/* ✅ 性能优化：DNS 预解析和预连接 - 优化字体加载 */}
-        <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
-        <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        
         {/* ✅ 性能优化：关键 CSS 内联 - 减少渲染阻塞和 CLS */}
         <style dangerouslySetInnerHTML={{
           __html: `
@@ -67,14 +61,24 @@ export default function RootLayout({
             }
             
             /* 防止动态内容导致的布局偏移 */
-            [data-upload-area] {
+            [data-upload-area][data-mode="single"],
+            [data-upload-area]:not([data-mode]) {
               min-height: 280px;
               height: 280px;
             }
+            [data-upload-area][data-mode="batch"] {
+              min-height: 180px;
+              height: auto;
+            }
             @media (min-width: 640px) {
-              [data-upload-area] {
+              [data-upload-area][data-mode="single"],
+              [data-upload-area]:not([data-mode]) {
                 min-height: 320px;
                 height: 320px;
+              }
+              [data-upload-area][data-mode="batch"] {
+                min-height: 220px;
+                height: auto;
               }
             }
             

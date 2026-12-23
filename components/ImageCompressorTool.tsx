@@ -17,7 +17,6 @@ import {
   RefreshCw as RefreshIcon,
   Archive as ArchiveIcon
 } from "lucide-react"
-import JSZip from "jszip"
 
 // ✅ 性能优化：懒加载 browser-image-compression，减少初始 bundle 大小
 let imageCompression: any = null
@@ -26,6 +25,16 @@ const loadImageCompression = async () => {
     imageCompression = (await import("browser-image-compression")).default
   }
   return imageCompression
+}
+
+// ✅ 性能优化：懒加载 jszip（仅批量下载 ZIP 时才加载，移出首屏 bundle）
+let jszipModule: any = null
+const loadJSZip = async () => {
+  if (!jszipModule) {
+    const mod = await import("jszip")
+    jszipModule = (mod as any).default ?? mod
+  }
+  return jszipModule
 }
 
 // 常量定义
@@ -45,6 +54,149 @@ function formatTargetSizeHint(sizeKB: number): string {
   return `${sizeKB} KB`
 }
 
+// --- Pixel dimension helpers (display and canvas-safety only; never touch the KB target math) ---
+type ImageDimensions = { width: number; height: number }
+
+async function getImageDimensions(blob: Blob): Promise<ImageDimensions | null> {
+  try {
+    if (typeof createImageBitmap === "function") {
+      let bitmap: ImageBitmap | null = null
+      try {
+        bitmap = await createImageBitmap(blob)
+        if (bitmap.width > 0 && bitmap.height > 0) {
+          return { width: bitmap.width, height: bitmap.height }
+        }
+      } finally {
+        if (bitmap && typeof bitmap.close === "function") bitmap.close()
+      }
+    }
+  } catch {
+    // fall through to <img> decoding
+  }
+  try {
+    if (typeof document === "undefined" || typeof Image === "undefined") return null
+    return await new Promise<ImageDimensions | null>((resolve) => {
+      const url = URL.createObjectURL(blob)
+      const img = new Image()
+      const finish = (dims: ImageDimensions | null) => {
+        URL.revokeObjectURL(url)
+        img.onload = null
+        img.onerror = null
+        resolve(dims)
+      }
+      img.onload = () =>
+        finish(
+          img.naturalWidth > 0 && img.naturalHeight > 0
+            ? { width: img.naturalWidth, height: img.naturalHeight }
+            : null
+        )
+      img.onerror = () => finish(null)
+      img.src = url
+    })
+  } catch {
+    return null
+  }
+}
+
+const MOBILE_PIXEL_AREA_LIMIT = 16_000_000
+const MOBILE_MAX_LONG_SIDE = 4096
+const DESKTOP_MAX_LONG_SIDE = 16384
+
+// Keep large canvases from crashing mobile tabs while leaving desktop originals intact.
+function getSafeMaxDimension(origW: number, origH: number): number {
+  const longSide = Math.max(origW || 0, origH || 0)
+  if (longSide <= 0) return 4096
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : ""
+  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)
+  if (isMobile) {
+    const area = origW * origH
+    if (area > MOBILE_PIXEL_AREA_LIMIT) {
+      const scale = Math.sqrt(MOBILE_PIXEL_AREA_LIMIT / area)
+      return Math.max(MIN_FALLBACK_DIMENSION, Math.min(MOBILE_MAX_LONG_SIDE, Math.floor(longSide * scale)))
+    }
+    return Math.min(longSide, MOBILE_MAX_LONG_SIDE)
+  }
+  return Math.min(longSide, DESKTOP_MAX_LONG_SIDE)
+}
+
+// Phase-1 resolution ceiling per target size. Large targets keep original resolution.
+function getPhase1MaxDimension(targetKB: number, safeMaxDim: number): number {
+  if (targetKB >= 2048) return safeMaxDim
+  if (targetKB >= 500) return Math.min(safeMaxDim, 4096)
+  if (targetKB >= 100) return Math.min(safeMaxDim, 2560)
+  if (targetKB >= 50) return Math.min(safeMaxDim, 1600)
+  return Math.min(safeMaxDim, 1200)
+}
+
+// Compact pixel-change label for result cards.
+function getDimensionNote(
+  item: Pick<FileItem, "originalWidth" | "originalHeight" | "compressedWidth" | "compressedHeight">
+): string | null {
+  const cw = item.compressedWidth
+  const ch = item.compressedHeight
+  if (!cw || !ch) return null
+  const ow = item.originalWidth
+  const oh = item.originalHeight
+  if (ow && oh) {
+    if (ow === cw && oh === ch) return `${ow}×${oh} px (resolution kept)`
+    return `${ow}×${oh} → ${cw}×${ch} px`
+  }
+  return `${cw}×${ch} px`
+}
+
+// Same-origin absolute URL for the Web Worker's importScripts() (Blob workers cannot resolve "/vendor/...").
+function getLocalCompressionLibUrl(): string | undefined {
+  if (typeof window === "undefined") return undefined
+  return new URL("/vendor/browser-image-compression-2.0.2.js", window.location.origin).href
+}
+
+// Stage label for the single-image progress UI (derived from the monotonic 0-100 progress).
+function getProgressStageText(progress: number, isPng = false): string {
+  if (progress >= 95) return "Finalizing..."
+  if (progress >= 65) return "Adjusting resolution..."
+  if (progress >= 58 && isPng) return "Adjusting resolution..."
+  if (progress >= 10) return isPng ? "Optimizing palette..." : "Optimizing quality..."
+  return "Preparing..."
+}
+
+// Let the browser paint (spinner, progress bar) between heavy compression rounds.
+function yieldToMainThread(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame !== "function") {
+      setTimeout(resolve, 0)
+      return
+    }
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    requestAnimationFrame(finish)
+    // Safety net for hidden tabs where rAF is throttled/paused.
+    setTimeout(finish, 120)
+  })
+}
+
+// Throttles React progress updates: emit on first call, on >=80ms elapsed, on >=2% change, or at 100%.
+function createThrottledProgress(emit: (progress: number) => void): (progress: number) => void {
+  let lastTime = 0
+  let lastValue = -1
+  return (progress: number) => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now()
+    if (
+      progress >= 100 ||
+      lastValue < 0 ||
+      now - lastTime >= 80 ||
+      Math.abs(progress - lastValue) >= 2
+    ) {
+      lastTime = now
+      lastValue = progress
+      emit(progress)
+    }
+  }
+}
+
 // 处理模式类型
 type ProcessingMode = "single" | "batch"
 
@@ -60,6 +212,10 @@ interface FileItem {
   progress: number // 0-100
   compressedBlob?: Blob
   compressedSize?: number
+  originalWidth?: number
+  originalHeight?: number
+  compressedWidth?: number
+  compressedHeight?: number
   error?: string
   previewUrl?: string // 用于内存管理
 }
@@ -90,6 +246,7 @@ export default function ImageCompressorTool({
   const [processingIds, setProcessingIds] = useState<Set<string>>(new Set())
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map())
   const processFileItemRef = useRef<((fileItem: FileItem) => Promise<void>) | null>(null)
+  const batchListRef = useRef<HTMLDivElement | null>(null)
 
   // 单张模式的单独状态（用于单张模式的简洁UI）
   const [singleFile, setSingleFile] = useState<FileItem | null>(null)
@@ -173,6 +330,8 @@ export default function ImageCompressorTool({
             targetSize: newTargetSize,
             compressedBlob: undefined,
             compressedSize: undefined,
+            compressedWidth: undefined,
+            compressedHeight: undefined,
             progress: 0,
             error: undefined
           }
@@ -197,6 +356,8 @@ export default function ImageCompressorTool({
             targetSize: newTargetSize,
             compressedBlob: undefined,
             compressedSize: undefined,
+            compressedWidth: undefined,
+            compressedHeight: undefined,
             progress: 0,
             error: undefined
           }
@@ -297,6 +458,18 @@ export default function ImageCompressorTool({
         setSingleFile(newFileItem)
         setFiles([newFileItem])
         setGlobalError(null)
+        // Non-blocking: read pixel dimensions so the pre-compression info line can show them.
+        getImageDimensions(file)
+          .then((dims) => {
+            if (!dims) return
+            const patch = (item: FileItem) =>
+              item.id === id && item.originalWidth === undefined
+                ? { ...item, originalWidth: dims.width, originalHeight: dims.height }
+                : item
+            setSingleFile(prev => (prev ? patch(prev) : prev))
+            setFiles(prev => prev.map(patch))
+          })
+          .catch(() => {})
       }
       reader.onerror = () => {
         setGlobalError(`Failed to read file "${file.name}"`)
@@ -316,33 +489,48 @@ export default function ImageCompressorTool({
 
     // 验证每个文件
     const errors: string[] = []
+    const validEntries: { item: FileItem; file: File }[] = []
 
     fileArray.forEach(file => {
       const error = validateFile(file)
       if (error) {
         errors.push(error)
       } else {
-        const reader = new FileReader()
-        reader.onload = (e) => {
-          const previewUrl = e.target?.result as string
-          const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-          
-          setFiles(prev => [...prev, {
+        const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
+        validEntries.push({
+          item: {
             id,
             file,
-            preview: previewUrl,
-            previewUrl,
             targetSize: targetSize ? parseInt(targetSize) || 0 : 0,
             status: "pending",
             progress: 0,
-          }])
-        }
-        reader.onerror = () => {
-          errors.push(`Failed to read file "${file.name}"`)
-        }
-        reader.readAsDataURL(file)
+          },
+          file,
+        })
       }
     })
+
+    if (validEntries.length > 0) {
+      // Add selected files immediately so count + loading placeholders appear right away,
+      // then patch each preview in asynchronously as its FileReader finishes.
+      setFiles(prev => [...prev, ...validEntries.map(entry => entry.item)])
+
+      validEntries.forEach(({ item, file }) => {
+        const reader = new FileReader()
+        reader.onload = (e) => {
+          const previewUrl = e.target?.result as string
+          setFiles(prev => prev.map(f =>
+            f.id === item.id ? { ...f, preview: previewUrl, previewUrl } : f
+          ))
+        }
+        reader.onerror = () => {
+          setFiles(prev => prev.filter(f => f.id !== item.id))
+          setGlobalError(`Failed to read file "${file.name}"`)
+          setTimeout(() => setGlobalError(null), 5000)
+        }
+        reader.readAsDataURL(file)
+      })
+    }
 
     if (errors.length > 0) {
       setGlobalError(errors.join("\n"))
@@ -465,93 +653,288 @@ export default function ImageCompressorTool({
     URL.revokeObjectURL(url)
   }, [singleFile, targetSize])
 
-  // 压缩单个图片（复用原有逻辑）
+  // 压缩单个图片：先保分辨率、必要时再降维
   const compressImage = async (
-    file: File, 
-    targetKB: number, 
+    file: File,
+    targetKB: number,
     onProgress: (p: number) => void,
     signal?: AbortSignal
-  ) => {
+  ): Promise<{
+    blob: Blob
+    compressedSize: number
+    originalWidth?: number
+    originalHeight?: number
+    compressedWidth?: number
+    compressedHeight?: number
+  }> => {
     const targetSizeBytes = targetKB * 1024
-    if (file.size <= targetSizeBytes) { 
-      onProgress(100); 
-      return { blob: file, compressedSize: file.size } 
+
+    // Monotonic progress (0-100): never moves backwards, even when a phase retries or restarts.
+    let highestProgress = 0
+    const reportProgress = (next: number) => {
+      const rounded = Math.round(next)
+      const clamped = Math.min(100, Math.max(highestProgress, Math.max(0, rounded)))
+      if (clamped === highestProgress && clamped > 0) return
+      highestProgress = clamped
+      onProgress(clamped)
     }
-    
+
+    reportProgress(2)
+    const origDims = await getImageDimensions(file)
+    reportProgress(8)
+
+    if (file.size <= targetSizeBytes) {
+      reportProgress(100)
+      return {
+        blob: file,
+        compressedSize: file.size,
+        originalWidth: origDims?.width,
+        originalHeight: origDims?.height,
+        compressedWidth: origDims?.width,
+        compressedHeight: origDims?.height,
+      }
+    }
+
     // ✅ 性能优化：懒加载 browser-image-compression，只在需要时加载
     const compression = await loadImageCompression()
-    
+
     if (signal?.aborted) throw new Error("Aborted")
-    
-    const sizeRatio = targetSizeBytes / file.size
-    let startQuality = sizeRatio < 0.1 ? 0.2 : sizeRatio < 0.5 ? 0.5 : 0.8
-    let maxWidthOrHeight = 1920
-    if (targetKB < 50) maxWidthOrHeight = 800
-    else if (targetKB < 100) maxWidthOrHeight = 1200
-    else if (targetKB < 500) maxWidthOrHeight = 1600
-    
-    const options: any = { 
-      maxSizeMB: targetKB / 1024, 
-      maxWidthOrHeight, 
-      useWebWorker: true, 
-      initialQuality: startQuality, 
-      alwaysKeepResolution: false, 
-      fileType: file.type 
-    }
-    
-    let minQ = 0
-    let maxQ = 1
-    let currentBlob: Blob = file
-    let iteration = 0
+
+    const origW = origDims?.width || 4096
+    const origH = origDims?.height || 4096
+    const safeMaxDim = getSafeMaxDimension(origW, origH)
+    let phase1MaxDim = getPhase1MaxDimension(targetKB, safeMaxDim)
+
+    const isPng = file.type === "image/png"
+    const localLibUrl = getLocalCompressionLibUrl()
+
     // Keep the largest result that fits; upload forms reject anything over the limit, so never return an oversized blob.
     const attempts = { best: null as Blob | null, smallestSize: Infinity }
     const keepIfFits = (blob: Blob) => {
       attempts.smallestSize = Math.min(attempts.smallestSize, blob.size)
       if (blob.size <= targetSizeBytes && (!attempts.best || blob.size > attempts.best.size)) attempts.best = blob
     }
-    
-    while (iteration < 6) {
-      if (signal?.aborted) throw new Error("Aborted")
-      
-      onProgress(Math.round((iteration / 6) * 100))
-      try { 
-        currentBlob = await compression(file, options) 
-      } catch (e) { 
-        if (signal?.aborted) throw new Error("Aborted")
-        console.error(e); 
-        throw e 
+
+    if (isPng) {
+      // PNG path: UPNG palette quantization (4096 * initialQuality = number of colors).
+      // We drive the palette/dimension search ourselves so each probe is a single encode
+      // and the library's onProgress maps into the current probe's progress sub-range.
+
+      // maxSizeMB is pinned to Infinity on purpose: with a real target the library keeps looping
+      // (maxIteration:0 falls back to 10) and still does a second 0.85x-quality encode after
+      // maxIteration:1. Infinity makes it return right after the first encode; keepIfFits enforces the target.
+      const encodePng = async (maxDim: number, cnum: number, startP: number, endP: number): Promise<Blob> => {
+        const span = Math.max(1, endP - startP)
+        return await compression(file, {
+          maxSizeMB: Number.POSITIVE_INFINITY,
+          maxWidthOrHeight: maxDim,
+          useWebWorker: true,
+          initialQuality: cnum / 4096,
+          maxIteration: 1,
+          alwaysKeepResolution: true,
+          fileType: file.type,
+          ...(localLibUrl ? { libURL: localLibUrl } : {}),
+          onProgress: (p: number) => {
+            const libP = Math.max(0, Math.min(100, Number(p) || 0))
+            reportProgress(startP + (libP / 100) * span)
+          },
+        })
       }
-      keepIfFits(currentBlob)
-      
-      if (currentBlob.size <= targetSizeBytes && currentBlob.size > targetSizeBytes * 0.85) break
-      
-      if (currentBlob.size < targetSizeBytes * 0.85) { 
-        minQ = options.initialQuality
-        options.initialQuality = (minQ + maxQ) / 2 
-      } else { 
-        maxQ = options.initialQuality
-        options.initialQuality = (minQ + maxQ) / 2
-        if (options.initialQuality < 0.2 && currentBlob.size > targetSizeBytes) {
-          options.maxWidthOrHeight = Math.floor(options.maxWidthOrHeight * 0.8)
+
+      const origLongSide = Math.max(origW, origH)
+      let currentDim = Math.max(MIN_FALLBACK_DIMENSION, Math.min(phase1MaxDim, origLongSide || phase1MaxDim))
+      let oomRetried = false
+      let lastOversizeSize = file.size
+
+      // Phase 1 (10% -> 58%): keep resolution, step the palette size down.
+      const lightCompress = targetSizeBytes / file.size >= 0.5
+      const phase1Colors = lightCompress ? [512, 256, 128] : [256, 128, 64]
+      let pngPhase1Done = false
+
+      for (let step = 0; step < phase1Colors.length && !pngPhase1Done; step++) {
+        if (signal?.aborted) throw new Error("Aborted")
+        const cnum = phase1Colors[step]
+        const startP = 10 + step * 16
+        reportProgress(startP)
+        await yieldToMainThread()
+        if (signal?.aborted) throw new Error("Aborted")
+        let blob: Blob
+        try {
+          blob = await encodePng(currentDim, cnum, startP, startP + 16)
+        } catch (e) {
+          if (signal?.aborted) throw new Error("Aborted")
+          // OOM / canvas failure on very large canvases: retry this stage once at 4096px.
+          if (currentDim > 4096 && !oomRetried) {
+            oomRetried = true
+            currentDim = 4096
+            step--
+            continue
+          }
+          throw e
+        }
+        keepIfFits(blob)
+        lastOversizeSize = blob.size
+        if (blob.size <= targetSizeBytes) {
+          // First palette size that fits wins: return immediately (fast path).
+          pngPhase1Done = true
+          reportProgress(58)
+          break
         }
       }
-      iteration++
+
+      // Phase 2 (58% -> 94%): only when even the lowest palette size at full resolution is over target.
+      if (!pngPhase1Done && !attempts.best) {
+        let round = 0
+        let retrySameDim = false
+        while (!attempts.best && round < 6) {
+          if (signal?.aborted) throw new Error("Aborted")
+          if (!retrySameDim) {
+            const estScale = Math.sqrt(targetSizeBytes / Math.max(1, lastOversizeSize)) * 0.9
+            const nextScale = Math.min(0.82, Math.max(0.45, Number.isFinite(estScale) ? estScale : 0.7))
+            const nextDim = Math.max(MIN_FALLBACK_DIMENSION, Math.floor(currentDim * nextScale))
+            if (nextDim >= currentDim) break
+            currentDim = nextDim
+          }
+          retrySameDim = false
+          const roundStart = 58 + round * 6
+          reportProgress(roundStart)
+          await yieldToMainThread()
+          if (signal?.aborted) throw new Error("Aborted")
+          try {
+            const firstCnum = targetKB < 50 ? 128 : 256
+            const first = await encodePng(currentDim, firstCnum, roundStart, roundStart + 3.5)
+            keepIfFits(first)
+            lastOversizeSize = first.size
+            if (first.size > targetSizeBytes && firstCnum > 64) {
+              // One lower-palette attempt at the same dimension before shrinking again.
+              reportProgress(roundStart + 3.5)
+              await yieldToMainThread()
+              if (signal?.aborted) throw new Error("Aborted")
+              const second = await encodePng(currentDim, 64, roundStart + 3.5, roundStart + 6)
+              keepIfFits(second)
+              lastOversizeSize = second.size
+            } else {
+              reportProgress(roundStart + 6)
+            }
+          } catch (e) {
+            if (signal?.aborted) throw new Error("Aborted")
+            if (currentDim > 4096 && !oomRetried) {
+              oomRetried = true
+              currentDim = 4096
+              retrySameDim = true
+              continue
+            }
+            throw e
+          }
+          if (attempts.best) break
+          if (currentDim <= MIN_FALLBACK_DIMENSION) break
+          round++
+        }
+      }
+    } else {
+      // Lossy path (JPG / WebP)
+      const minQFloor = targetKB >= 500 ? 0.35 : 0.2
+      const maxQuality = 0.96
+      const startQuality = targetKB >= 1024 ? 0.88 : targetKB >= 200 ? 0.78 : 0.6
+
+      const encodeLossy = async (quality: number, maxDim: number): Promise<Blob> => {
+        return await compression(file, {
+          maxSizeMB: targetKB / 1024,
+          maxWidthOrHeight: maxDim,
+          useWebWorker: true,
+          initialQuality: quality,
+          alwaysKeepResolution: true,
+          maxIteration: 1,
+          fileType: file.type,
+          ...(localLibUrl ? { libURL: localLibUrl } : {}),
+        })
+      }
+
+      // Phase 1: keep a generous resolution ceiling and search quality only.
+      let phase1Done = false
+      for (let attempt = 0; attempt < 2 && !phase1Done; attempt++) {
+        let minQ = minQFloor
+        let maxQ = maxQuality
+        let quality = startQuality
+        try {
+          for (let round = 0; round < 7; round++) {
+            if (signal?.aborted) throw new Error("Aborted")
+            // Phase 1 maps into 10-64 (each of the 7 rounds owns ~7.8% of the bar).
+            reportProgress(Math.min(64, 10 + round * (55 / 7)))
+            await yieldToMainThread()
+            if (signal?.aborted) throw new Error("Aborted")
+            const blob = await encodeLossy(quality, phase1MaxDim)
+            keepIfFits(blob)
+            reportProgress(Math.min(65, 10 + (round + 1) * (55 / 7)))
+            const size = blob.size
+
+            if (size <= targetSizeBytes && (size >= targetSizeBytes * 0.85 || quality >= maxQ - 0.02)) {
+              phase1Done = true
+              break
+            }
+            if (size <= targetSizeBytes) {
+              minQ = quality
+            } else {
+              maxQ = quality
+            }
+            if (maxQ - minQ < 0.03) break
+            if (size > targetSizeBytes && quality <= minQFloor) break
+            quality = Math.min(maxQuality, Math.max(minQFloor, (minQ + maxQ) / 2))
+          }
+        } catch (e) {
+          if (signal?.aborted) throw new Error("Aborted")
+          // OOM / canvas failure on very large canvases: retry phase 1 once at 4096px.
+          if (phase1MaxDim > 4096 && attempt === 0) {
+            phase1MaxDim = 4096
+            continue
+          }
+          throw e
+        }
+      }
+
+      // Phase 2: only if phase 1 never produced a file at or under the target.
+      if (!attempts.best) {
+        reportProgress(65)
+        await yieldToMainThread()
+        if (signal?.aborted) throw new Error("Aborted")
+        const phase2Quality = targetKB >= 500 ? 0.55 : 0.4
+        let fallbackDim = Math.max(MIN_FALLBACK_DIMENSION, Math.floor(phase1MaxDim * 0.85))
+        let p2step = 0
+        while (!attempts.best) {
+          if (signal?.aborted) throw new Error("Aborted")
+          // Phase 2 maps into 65-94, then 95-100 for finalizing.
+          reportProgress(Math.min(92, 65 + p2step * 3))
+          await yieldToMainThread()
+          if (signal?.aborted) throw new Error("Aborted")
+          const first = await encodeLossy(phase2Quality, fallbackDim)
+          keepIfFits(first)
+          reportProgress(Math.min(94, 67 + p2step * 3))
+
+          if (first.size <= targetSizeBytes && first.size < targetSizeBytes * 0.75) {
+            for (let bump = 1; bump <= 3; bump++) {
+              if (signal?.aborted) throw new Error("Aborted")
+              const nextQ = Math.min(0.92, phase2Quality + 0.12 * bump)
+              if (nextQ <= phase2Quality) break
+              reportProgress(Math.min(94, 68 + p2step * 3 + bump))
+              await yieldToMainThread()
+              if (signal?.aborted) throw new Error("Aborted")
+              const raised = await encodeLossy(nextQ, fallbackDim)
+              if (raised.size <= targetSizeBytes) {
+                keepIfFits(raised)
+              } else {
+                break
+              }
+            }
+          }
+
+          if (attempts.best) break
+          if (fallbackDim <= MIN_FALLBACK_DIMENSION) break
+          fallbackDim = Math.max(MIN_FALLBACK_DIMENSION, Math.floor(fallbackDim * 0.85))
+          p2step++
+        }
+      }
     }
 
-    // Quality alone could not reach the target: keep shrinking the dimensions at low quality.
-    let fallbackDimension = options.maxWidthOrHeight
-    while (!attempts.best && fallbackDimension > MIN_FALLBACK_DIMENSION) {
-      if (signal?.aborted) throw new Error("Aborted")
-      fallbackDimension = Math.floor(fallbackDimension * 0.7)
-      onProgress(95)
-      const blob: Blob = await compression(file, {
-        ...options,
-        maxWidthOrHeight: fallbackDimension,
-        initialQuality: Math.min(options.initialQuality, 0.5),
-      })
-      keepIfFits(blob)
-    }
-    
     if (signal?.aborted) throw new Error("Aborted")
 
     const result = attempts.best
@@ -562,11 +945,19 @@ export default function ImageCompressorTool({
       )
     }
 
-    onProgress(100)
-    return { blob: result, compressedSize: result.size }
+    reportProgress(95)
+    const finalDims = await getImageDimensions(result)
+    reportProgress(100)
+    return {
+      blob: result,
+      compressedSize: result.size,
+      originalWidth: origDims?.width,
+      originalHeight: origDims?.height,
+      compressedWidth: finalDims?.width,
+      compressedHeight: finalDims?.height,
+    }
   }
 
-  // 处理单个文件
   const processFileItem = useCallback(async (fileItem: FileItem) => {
     if (fileItem.status !== "pending" || !fileItem.targetSize || fileItem.targetSize <= 0) {
       return
@@ -585,14 +976,15 @@ export default function ImageCompressorTool({
     setProcessingIds(prev => new Set(prev).add(fileItem.id))
 
     try {
+      const emitProgress = createThrottledProgress((progress) => {
+        setFiles(prev => prev.map(f => 
+          f.id === fileItem.id ? { ...f, progress } : f
+        ))
+      })
       const result = await compressImage(
         fileItem.file,
         fileItem.targetSize,
-        (progress) => {
-          setFiles(prev => prev.map(f => 
-            f.id === fileItem.id ? { ...f, progress } : f
-          ))
-        },
+        emitProgress,
         controller.signal
       )
 
@@ -604,7 +996,11 @@ export default function ImageCompressorTool({
               status: "success" as FileStatus, 
               progress: 100, 
               compressedBlob: result.blob,
-              compressedSize: result.compressedSize 
+              compressedSize: result.compressedSize,
+              originalWidth: result.originalWidth,
+              originalHeight: result.originalHeight,
+              compressedWidth: result.compressedWidth,
+              compressedHeight: result.compressedHeight
             }
           : f
       ))
@@ -735,15 +1131,16 @@ export default function ImageCompressorTool({
     ))
 
     try {
+      const emitProgress = createThrottledProgress((progress) => {
+        setSingleFile(prev => prev ? { ...prev, progress } : null)
+        setFiles(prev => prev.map(f => 
+          f.id === singleFile.id ? { ...f, progress } : f
+        ))
+      })
       const result = await compressImage(
         singleFile.file,
         target,
-        (progress) => {
-          setSingleFile(prev => prev ? { ...prev, progress } : null)
-          setFiles(prev => prev.map(f => 
-            f.id === singleFile.id ? { ...f, progress } : f
-          ))
-        }
+        emitProgress
       )
 
       // 成功
@@ -752,7 +1149,11 @@ export default function ImageCompressorTool({
         status: "success" as FileStatus,
         progress: 100,
         compressedBlob: result.blob,
-        compressedSize: result.compressedSize
+        compressedSize: result.compressedSize,
+        originalWidth: result.originalWidth,
+        originalHeight: result.originalHeight,
+        compressedWidth: result.compressedWidth,
+        compressedHeight: result.compressedHeight
       } : null)
       setFiles(prev => prev.map(f => 
         f.id === singleFile.id 
@@ -761,7 +1162,11 @@ export default function ImageCompressorTool({
               status: "success" as FileStatus, 
               progress: 100, 
               compressedBlob: result.blob,
-              compressedSize: result.compressedSize 
+              compressedSize: result.compressedSize,
+              originalWidth: result.originalWidth,
+              originalHeight: result.originalHeight,
+              compressedWidth: result.compressedWidth,
+              compressedHeight: result.compressedHeight
             }
           : f
       ))
@@ -808,6 +1213,7 @@ export default function ImageCompressorTool({
     setGlobalError(null)
 
     try {
+      const JSZip = await loadJSZip()
       const zip = new JSZip()
       const dateStr = new Date().toISOString().split('T')[0].replace(/-/g, '')
 
@@ -874,12 +1280,12 @@ export default function ImageCompressorTool({
   const features = mode === "single" ? [
     { icon: TargetIcon, title: "Exact Size Control", desc: "Set a precise KB/MB target" },
     { icon: ZapIcon, title: "Lightning Fast", desc: "Compress in just a few seconds" },
-    { icon: ShieldIcon, title: "100% Private", desc: "Processing happens in your browser" },
+    { icon: ShieldIcon, title: "100% Private", desc: "Runs locally, no upload" },
     { icon: DownloadIcon, title: "Instant Download", desc: "No signup, no waiting" }
   ] : [
-    { icon: TargetIcon, title: "Batch Processing", desc: "Process multiple images at once" },
-    { icon: ZapIcon, title: "Lightning Fast", desc: "Concurrent processing (3 files)" },
-    { icon: ShieldIcon, title: "100% Private", desc: "Processing happens in your browser" },
+    { icon: TargetIcon, title: "Batch Processing", desc: "Up to 100 images at once" },
+    { icon: ZapIcon, title: "Lightning Fast", desc: "3 files in parallel" },
+    { icon: ShieldIcon, title: "100% Private", desc: "Runs locally, no upload" },
     { icon: ArchiveIcon, title: "Batch Download", desc: "Download all as ZIP" }
   ]
 
@@ -974,8 +1380,11 @@ export default function ImageCompressorTool({
                   }}
                   onDragLeave={() => setIsDragging(false)}
                   data-upload-area
-                  className={`relative rounded-xl border-2 border-dashed transition-all duration-150 cursor-pointer overflow-hidden ${
-                    mode === "single" ? "h-[280px] sm:h-[320px]" : "h-[200px] sm:h-[240px]"
+                  data-mode={mode}
+                  className={`relative rounded-xl border-2 border-dashed transition-all duration-150 cursor-pointer ${
+                    mode === "single"
+                      ? "h-[280px] sm:h-[320px] overflow-hidden"
+                      : "min-h-[180px] sm:min-h-[220px] h-auto py-5 px-4"
                   } flex items-center justify-center ${
                     isDragging
                       ? "border-blue-500 bg-blue-50/80"
@@ -1029,8 +1438,13 @@ export default function ImageCompressorTool({
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className="text-sm font-medium text-slate-700 truncate">{singleFile.file.name}</p>
-                          <div className="flex items-center gap-2 text-xs">
+                          <div className="flex items-center gap-2 text-xs flex-wrap">
                             <span className="text-slate-400">{formatFileSize(singleFile.file.size)}</span>
+                            {singleFile.status !== "success" && singleFile.originalWidth && singleFile.originalHeight && (
+                              <span className="text-slate-500">
+                                {singleFile.originalWidth}×{singleFile.originalHeight} px
+                              </span>
+                            )}
                             {singleFile.status === "success" && singleFile.compressedSize && (
                               <>
                                 <span className="text-slate-300">→</span>
@@ -1038,13 +1452,18 @@ export default function ImageCompressorTool({
                               </>
                             )}
                           </div>
+                          {singleFile.status === "success" && getDimensionNote(singleFile) && (
+                            <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 mt-0.5">
+                              <span>{getDimensionNote(singleFile)}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                       {singleFile.status === "processing" && (
                         <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden mt-3">
                           <div
-                            className="h-full bg-blue-500 transition-all duration-150 ease-out"
-                            style={{ width: `${singleFile.progress}%` }}
+                            className="h-full w-full bg-blue-500 origin-left will-change-transform transition-transform duration-150 ease-out"
+                            style={{ transform: `scaleX(${singleFile.progress / 100})` }}
                           />
                         </div>
                       )}
@@ -1052,8 +1471,77 @@ export default function ImageCompressorTool({
                         <p className="text-xs text-red-600 mt-2">{singleFile.error}</p>
                       )}
                     </div>
+                  ) : mode === "batch" && files.length > 0 ? (
+                    <div className="w-full flex flex-col items-center gap-2 text-center">
+                      <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+                        <UploadIcon className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                        <p className="font-semibold text-sm text-slate-800 truncate">
+                          {isDragging ? "Drop it here!" : `${files.length} file(s) selected`}
+                        </p>
+                      </div>
+                      <p className="text-[11px] text-slate-400 -mt-1.5">Tap here to add more</p>
+
+                      <div className="flex flex-wrap justify-center gap-2 mt-1 max-w-full">
+                        {files.slice(0, 6).map((fileItem) => (
+                          <div
+                            key={fileItem.id}
+                            className="w-11 h-11 rounded-md overflow-hidden border border-slate-200 relative bg-slate-100 shrink-0"
+                          >
+                            {fileItem.preview ? (
+                              <img
+                                src={fileItem.preview}
+                                alt={fileItem.file.name}
+                                className="w-full h-full object-cover"
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-400">
+                                <LoaderIcon className="w-4 h-4 animate-spin will-change-transform" aria-hidden="true" />
+                              </div>
+                            )}
+                            {fileItem.preview && fileItem.status === "success" ? (
+                              <span className="absolute bottom-0 right-0 w-4 h-4 rounded-tl-md bg-green-500 text-white flex items-center justify-center" aria-label="Compressed">
+                                <CheckIcon className="w-2.5 h-2.5" aria-hidden="true" />
+                              </span>
+                            ) : fileItem.preview && fileItem.status === "error" ? (
+                              <span className="absolute bottom-0 right-0 w-4 h-4 rounded-tl-md bg-red-500 text-white flex items-center justify-center" aria-label="Failed">
+                                <AlertIcon className="w-2.5 h-2.5" aria-hidden="true" />
+                              </span>
+                            ) : fileItem.preview && fileItem.status === "processing" ? (
+                              <span className="absolute bottom-0 right-0 w-4 h-4 rounded-tl-md bg-white/90 text-blue-600 flex items-center justify-center" aria-label="Compressing">
+                                <LoaderIcon className="w-2.5 h-2.5 animate-spin will-change-transform" aria-hidden="true" />
+                              </span>
+                            ) : null}
+                          </div>
+                        ))}
+                        {files.length > 6 && (
+                          <div className="w-11 h-11 rounded-md border border-slate-200 bg-slate-100 flex items-center justify-center text-[11px] font-medium text-slate-500 shrink-0">
+                            +{files.length - 6}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 mt-1 text-[11px] text-slate-500">
+                        <span>
+                          {processingIds.size > 0
+                            ? `${stats.success + stats.failed}/${stats.total} done · compressing…`
+                            : `${files.length} ready to compress`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            batchListRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+                          }}
+                          className="relative z-10 inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors"
+                        >
+                          View list ↓
+                        </button>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="text-center p-6">
+                    <div className={`text-center ${mode === "single" ? "p-6" : "p-0"}`}>
                       <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl mx-auto flex items-center justify-center mb-4 transition-all duration-150 ${
                         isDragging ? "bg-blue-500 text-white scale-110" : "bg-slate-100 text-slate-400 group-hover:bg-blue-100 group-hover:text-blue-500"
                       }`}>
@@ -1077,8 +1565,8 @@ export default function ImageCompressorTool({
                         }
                       </p>
 
-                      {/* 灰色占位提示框 */}
-                      <div className="mt-4 p-3 bg-slate-50 rounded-lg border border-slate-200">
+                      {/* 灰色占位提示框：仅未选择任何文件时展示，移动端隐藏以保持 375px 清爽 */}
+                      <div className={`${mode === "batch" ? "hidden sm:block" : ""} mt-3 p-3 bg-slate-50 rounded-lg border border-slate-200`}>
                         <div className="flex items-center gap-2">
                           <ImageIcon className="w-4 h-4 text-slate-300" />
                           <p className="text-xs text-slate-400">example-image.jpg</p>
@@ -1199,15 +1687,15 @@ export default function ImageCompressorTool({
                   >
                     {singleFile.status === "processing" && (
                       <div
-                        className="absolute inset-0 bg-blue-700/30 transition-all duration-100 ease-out"
-                        style={{ width: `${singleFile.progress}%` }}
+                        className="absolute inset-0 bg-blue-700/30 origin-left will-change-transform transition-transform duration-100 ease-out"
+                        style={{ transform: `scaleX(${singleFile.progress / 100})` }}
                       />
                     )}
                     <span className="relative flex items-center gap-2.5">
                       {singleFile.status === "processing" ? (
                         <>
-                          <LoaderIcon className="w-5 h-5 animate-spin" />
-                          <span>Compressing... {singleFile.progress}%</span>
+                          <LoaderIcon className="w-5 h-5 animate-spin will-change-transform" />
+                          <span>{getProgressStageText(singleFile.progress, singleFile.file.type === "image/png")} {singleFile.progress}%</span>
                         </>
                       ) : singleFile.status === "success" ? (
                         <>
@@ -1244,14 +1732,14 @@ export default function ImageCompressorTool({
                       >
                         {processingIds.size > 0 && files.length > 0 && (
                           <div
-                            className="absolute inset-0 bg-blue-700/30 transition-all duration-100 ease-out"
-                            style={{ width: `${files.length > 0 ? ((stats.success + stats.failed) / files.length) * 100 : 0}%` }}
+                            className="absolute inset-0 bg-blue-700/30 origin-left will-change-transform transition-transform duration-100 ease-out"
+                            style={{ transform: `scaleX(${files.length > 0 ? (stats.success + stats.failed) / files.length : 0})` }}
                           />
                         )}
                         <span className="relative flex items-center gap-2.5">
                           {processingIds.size > 0 ? (
                             <>
-                              <LoaderIcon className="w-5 h-5 animate-spin" />
+                              <LoaderIcon className="w-5 h-5 animate-spin will-change-transform" />
                               <span>Processing...</span>
                             </>
                           ) : (
@@ -1278,7 +1766,7 @@ export default function ImageCompressorTool({
                         <span className="relative flex items-center gap-2.5">
                           {isGeneratingZip ? (
                             <>
-                              <LoaderIcon className="w-5 h-5 animate-spin" />
+                              <LoaderIcon className="w-5 h-5 animate-spin will-change-transform" />
                               <span>Generating ZIP...</span>
                             </>
                           ) : (
@@ -1331,7 +1819,7 @@ export default function ImageCompressorTool({
 
             {/* 批量模式：文件列表 */}
             {mode === "batch" && files.length > 0 && (
-              <div className="space-y-3 max-h-[600px] overflow-y-auto">
+              <div ref={batchListRef} className="space-y-3 max-h-[600px] overflow-y-auto scroll-mt-4">
                 {files.map((fileItem) => (
                   <FileItemCard
                     key={fileItem.id}
@@ -1353,16 +1841,16 @@ export default function ImageCompressorTool({
               {features.map((feature, index) => (
                 <div
                   key={index}
-                  className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white/60"
+                  className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white/60 h-full"
                 >
                   <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
                     <feature.icon className="w-4 h-4 text-slate-500" />
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-700 truncate">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium text-slate-700 leading-tight break-words">
                       {feature.title}
                     </p>
-                    <p className="text-[10px] text-slate-400 truncate hidden sm:block">
+                    <p className="text-[10px] text-slate-400 leading-snug break-words mt-0.5">
                       {feature.desc}
                     </p>
                   </div>
@@ -1397,7 +1885,7 @@ const FileItemCard = memo(({
       case "success":
         return <CheckIcon className="w-4 h-4 text-green-600" />
       case "processing":
-        return <LoaderIcon className="w-4 h-4 text-blue-600 animate-spin" />
+        return <LoaderIcon className="w-4 h-4 text-blue-600 animate-spin will-change-transform" />
       case "error":
         return <AlertIcon className="w-4 h-4 text-red-600" />
       default:
@@ -1462,12 +1950,17 @@ const FileItemCard = memo(({
               </>
             )}
           </div>
+          {fileItem.status === "success" && getDimensionNote(fileItem) && (
+            <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 -mt-1 mb-2">
+              <span>{getDimensionNote(fileItem)}</span>
+            </div>
+          )}
 
           {fileItem.status === "processing" && (
             <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden mb-2">
               <div
-                className="h-full bg-blue-500 transition-all duration-150 ease-out"
-                style={{ width: `${fileItem.progress}%` }}
+                className="h-full w-full bg-blue-500 origin-left will-change-transform transition-transform duration-150 ease-out"
+                style={{ transform: `scaleX(${fileItem.progress / 100})` }}
               />
             </div>
           )}
