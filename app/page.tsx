@@ -1,4 +1,5 @@
 import { Metadata } from "next";
+import Link from "next/link";
 import ImageCompressorTool from "@/components/ImageCompressorTool";
 import { SITE_FORMER_NAME, SITE_NAME, SITE_URL, buildPageMetadata, jsonLdScript } from "@/lib/site";
 
@@ -31,6 +32,15 @@ const FAQ_ITEMS = [
     q: "Which formats are supported?",
     a: "You can compress JPG, JPEG, PNG and WebP files up to 100MB. The output keeps the original format. You can also compress up to 100 images at once in batch mode and download them as a ZIP file.",
   },
+];
+
+const POPULAR_TARGETS = [
+  { href: "/compress-to-20kb", label: "20KB", desc: "Signatures & strict exam limits" },
+  { href: "/compress-to-50kb", label: "50KB", desc: "Exam, job & ID application photos" },
+  { href: "/compress-to-100kb", label: "100KB", desc: "Job, university & online portals" },
+  { href: "/compress-to-200kb", label: "200KB", desc: "Clear ID & certificate scans" },
+  { href: "/compress-to-500kb", label: "500KB", desc: "Blog headers, product photos & email" },
+  { href: "/compress-to-1mb", label: "1MB", desc: "Larger attachments & crisp uploads" },
 ];
 
 export default function HomePage() {
@@ -72,7 +82,27 @@ export default function HomePage() {
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLdApp)} />
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLdFaq)} />
 
-      <ImageCompressorTool titleOverride="Compress Image to KB or MB (Exact Size)" />
+      <ImageCompressorTool titleOverride="Compress Image to KB or MB (Exact Size)">
+        <section className="w-full mt-10" aria-labelledby="popular-target-sizes">
+          <h2 id="popular-target-sizes" className="text-lg font-semibold text-slate-800 mb-4">
+            Popular target sizes
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {POPULAR_TARGETS.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="group block rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
+              >
+                <span className="block text-base font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                  {item.label}
+                </span>
+                <span className="block text-xs text-slate-500 mt-1">{item.desc}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      </ImageCompressorTool>
 
       <section className="max-w-5xl mx-auto w-full px-4 sm:px-6 pb-10 mt-10">
         <h2 className="text-lg font-semibold text-slate-800 mb-3">
