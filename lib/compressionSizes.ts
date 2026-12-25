@@ -117,7 +117,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           [
             "PNG",
             "Screenshots, flat graphics, sharp text",
-            "Lossless — size only drops by shrinking dimensions; export as JPG first if photos look too small",
+            "No quality setting — size drops by using fewer colors, then fewer pixels; set Output Format to JPG for photos",
             "Commonly accepted but often hits size caps fast",
           ],
           ["WebP", "Modern blogs, web apps, landing pages", "Smallest file at similar visual quality", "Check rules first — some legacy portals reject WebP"],
@@ -144,12 +144,12 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
       {
         question: "Why did my PNG shrink in pixel dimensions to stay under 100KB?",
         answer:
-          "PNG is lossless, so lowering quality does not reduce its size — the only lever left is fewer pixels. CompressToKB keeps the original format; if a PNG stays heavy or shrinks too far in dimensions, export or save it as JPG first, then compress it here.",
+          "PNG has no quality setting to lower. The tool first reduces the number of colors, and if the file is still over 100KB it reduces the pixel dimensions. If your PNG is a photo or a scan, set Output Format to JPG: it usually keeps more pixels at the same file size.",
       },
       {
         question: "What happens if my image is already smaller than 100KB?",
         answer:
-          "It is returned unchanged. The target is a ceiling, not a quota — the tool never enlarges or re-encodes a file that already fits.",
+          "It is returned unchanged unless you choose to convert it to JPG. The target is a ceiling, not a quota — the tool never enlarges a file that already fits.",
       },
       {
         question: "Are my ID scans or application photos uploaded to a server?",
@@ -157,7 +157,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           "No. Everything runs locally in your browser using JavaScript. You can confirm this yourself: open your browser's DevTools, switch to the Network panel, click Compress Now, and you will see no upload request for your image.",
       },
     ],
-    lastModified: "2026-12-22",
+    lastModified: "2026-12-25",
   },
 
   "compress-to-500kb": {
@@ -276,10 +276,10 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
       {
         question: "Does CompressToKB convert RAW or HEIC files to 5MB JPGs?",
         answer:
-          "No. It accepts JPG/JPEG, PNG, and WebP and keeps the original format. RAW or HEIC files need to be exported or saved as JPG first, then compressed here.",
+          "No. It accepts JPG/JPEG, PNG, and WebP. PNG and WebP images can be saved as JPG with the Output Format setting, but RAW or HEIC files need to be exported as JPG first, then compressed here.",
       },
     ],
-    lastModified: "2026-12-22",
+    lastModified: "2026-12-25",
   },
 
   "compress-to-10mb": {
@@ -361,7 +361,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           "Sign with a dark pen on plain white paper — black ink on white gives the compressor maximum contrast to work with.",
           "Photograph the paper in even, shadow-free lighting, holding the camera parallel to the page.",
           "Crop tightly around the signature, removing empty white margins; fewer wasted pixels means more budget for pen strokes.",
-          "Use JPG rather than a transparent PNG before compressing under 20KB — CompressToKB keeps the original format, so a PNG signature would have to shrink in pixel dimensions instead.",
+          "If your signature is a PNG, set Output Format to JPG unless the form asks for PNG. Photographed signatures usually keep more pixels under 20KB as JPG, and a transparent background becomes white.",
         ],
       },
       { type: "heading", text: "Why tiny targets like 20KB also shrink pixel dimensions" },
@@ -375,7 +375,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
         items: [
           "Blank backgrounds turning gray or speckled from extreme compression",
           "Pixel dimension rules: many signature fields also specify an exact width × height, so check the portal's instructions",
-          "Transparent PNG signatures expanding in size or looking unexpectedly small after dimension scaling — export as JPG first if needed",
+          "PNG signatures looking unexpectedly small after dimension scaling — set Output Format to JPG if the form accepts it",
         ],
       },
     ],
@@ -393,7 +393,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
       {
         question: "Why does my PNG signature shrink drastically in dimensions?",
         answer:
-          "PNG is lossless, so reducing quality does not make it smaller — only fewer pixels will. CompressToKB keeps the original format; if a PNG stays heavy or shrinks too far in dimensions, export or save it as JPG first, then compress it here.",
+          "PNG has no quality setting to lower, so the tool reduces the number of colors first and the pixel dimensions second. A photographed signature contains paper texture that PNG stores poorly, so it can shrink a lot. Set Output Format to JPG to keep more pixels under 20KB.",
       },
       {
         question: "Can a portrait photo fit cleanly inside 20KB?",
@@ -401,7 +401,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           "It can, though the smaller the face appears in the frame, the softer it becomes. Crop to a head-and-shoulders portrait, use a plain background, and avoid busy textures so more of the 20KB goes toward facial features.",
       },
     ],
-    lastModified: "2026-12-22",
+    lastModified: "2026-12-25",
   },
 
   "compress-to-50kb": {
@@ -449,7 +449,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
       {
         question: "Should I choose JPG or PNG for a 50KB photo?",
         answer:
-          "Use JPG for photographs. PNG is lossless, so it cannot shrink by lowering quality — it only gets smaller by losing pixel dimensions. CompressToKB keeps the original format; if your photo is a PNG, save or export it as JPG first, then compress it here.",
+          "Use JPG for photographs, unless the form asks for PNG. A PNG photo can only get smaller by losing colors and pixel dimensions, so at 50KB it ends up much smaller on screen than a JPG. If your photo is a PNG, set Output Format to JPG before you compress it.",
       },
       {
         question: "Are passport or exam photos uploaded to any server?",
@@ -462,7 +462,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           "The tool sizes the file to your target KB and only reduces dimensions when needed to fit. If a portal demands an exact pixel width × height, crop the photo to that ratio first, then compress it to 50KB here.",
       },
     ],
-    lastModified: "2026-12-22",
+    lastModified: "2026-12-25",
   },
 
   "compress-to-200kb": {
@@ -497,7 +497,7 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
           "Shoot flat and straight-on so edges stay sharp instead of angling away from the camera",
           "Crop out the desk or table around the document before compressing",
           "Use strong, even lighting — shadows and noise consume compression detail",
-          "Use JPG for camera photos of paper documents instead of a huge lossless PNG",
+          "Use JPG for camera photos of paper documents; if yours is a PNG, set Output Format to JPG",
         ],
       },
       { type: "heading", text: "How 200KB compares to tighter scan limits" },
@@ -530,10 +530,10 @@ export const SIZE_PAGE_OVERRIDES: Record<string, SizePageOverride> = {
       {
         question: "What if my PNG screenshot of a certificate shrinks in width?",
         answer:
-          "PNG is lossless, so the compressor can only lower its size by reducing pixel dimensions. CompressToKB keeps the original format; if a PNG stays heavy or shrinks too far in dimensions, export or save it as JPG first, then compress it here.",
+          "The tool reduces the number of colors in a PNG first. If the file is still over 200KB, it reduces the pixel dimensions, which can make small text harder to read. For a scanned or photographed certificate, set Output Format to JPG to keep more pixels.",
       },
     ],
-    lastModified: "2026-12-22",
+    lastModified: "2026-12-25",
   },
 };
 

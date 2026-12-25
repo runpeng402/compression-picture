@@ -34,8 +34,8 @@ export default function AboutPage() {
       </ul>
       <h2>What it does not do</h2>
       <p>
-        {SITE_NAME} changes file size only. It does not crop photos, replace backgrounds or check official photo
-        rules such as head position. Always check the requirements published by the organisation you are applying to.
+        {SITE_NAME} does not replace backgrounds, retouch faces or check official photo rules such as head position.
+        Cropping is available only for the U.S. visa photo format. Always check the requirements published by the organisation you are applying to.
       </p>
       <h2>Contact</h2>
       <p>

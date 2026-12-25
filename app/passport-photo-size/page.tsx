@@ -19,7 +19,7 @@ const FAQ: FaqItem[] = [
   },
   {
     q: "What does this tool change?",
-    a: "It reduces the file size (KB) of your photo while keeping the format. It does not crop the photo, change the background or check biometric rules such as head size and position, so start from a photo that already meets your country's photo requirements.",
+    a: "It reduces the file size (KB) of your photo and can save a PNG or WebP photo as JPG. It does not crop the photo, change the background or check biometric rules such as head size and position, so start from a photo that already meets your country's photo requirements.",
   },
   {
     q: "Why does my passport photo get rejected?",

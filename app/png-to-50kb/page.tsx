@@ -15,11 +15,11 @@ export const metadata: Metadata = buildPageMetadata({
 const FAQ: FaqItem[] = [
   {
     q: "How do I compress a PNG to 50KB?",
-    a: "Upload your PNG, keep the target at 50KB and click Compress Now. The tool reduces the PNG and, if needed, its dimensions until it is 50KB or less.",
+    a: "Upload your PNG, keep the target at 50KB and click Compress Now. The tool reduces the number of colors first and, if needed, the dimensions until the PNG is 50KB or less.",
   },
   {
     q: "Why is my PNG hard to get under 50KB?",
-    a: "PNG is a lossless format, so photos saved as PNG are often very large. Large photo-like PNGs may need to be scaled down to reach 50KB. If the form accepts JPG, a JPG version will keep more detail at the same size.",
+    a: "PNG stores photos inefficiently, so photos saved as PNG are often very large and may need to be scaled down a lot to reach 50KB. If the form accepts JPG, set Output Format to JPG: it keeps more detail at the same size. Transparent areas become white.",
   },
   {
     q: "Is 50KB enough for logos or icons?",

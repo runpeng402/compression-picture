@@ -30,7 +30,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "Which formats are supported?",
-    a: "You can compress JPG, JPEG, PNG and WebP files up to 100MB. The output keeps the original format. You can also compress up to 100 images at once in batch mode and download them as a ZIP file.",
+    a: "You can compress JPG, JPEG, PNG and WebP files up to 100MB. The output keeps the original format unless you choose JPG. You can also compress up to 100 images at once in batch mode and download them as a ZIP file.",
   },
 ];
 
