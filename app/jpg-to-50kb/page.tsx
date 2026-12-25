@@ -34,7 +34,7 @@ const FAQ: FaqItem[] = [
 export default function JpgTo50kbPage() {
   return (
     <>
-      <ImageCompressorTool initialTargetSize="50" titleOverride="Compress JPG to 50KB" />
+      <ImageCompressorTool initialTargetSize="50" initialOutputFormat="jpg" titleOverride="Compress JPG to 50KB" />
       <FaqSection items={FAQ} />
     </>
   );

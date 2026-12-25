@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@types/jszip": "^3.4.0",
-    "browser-image-compression": "^2.0.2",
     "clsx": "^2.1.1",
     "jszip": "^3.10.1",
     "lucide-react": "^0.454.0",
